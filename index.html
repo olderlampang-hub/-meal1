@@ -1,9 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="th">
 <head>
-  <base target="_top">
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>ระบบจองเลี้ยงอาหาร</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,11 +13,13 @@
     body {
       font-family: 'Kanit', sans-serif;
       min-height: 100vh;
+      min-height: 100dvh;
       background: linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);
+      background-attachment: fixed;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 20px;
+      padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
     }
 
     .container {
@@ -75,7 +76,7 @@
       background: #ffffff;
       border-radius: 10px;
       font-family: 'Kanit', sans-serif;
-      font-size: 15px;
+      font-size: 16px; /* 16px กัน iOS ซูมหน้าจอเองตอนแตะช่อง */
       transition: all 0.3s ease;
       color: #333;
     }
@@ -164,13 +165,6 @@
     .success { background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
     .error { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
 
-    ::-webkit-scrollbar { width: 8px; }
-    ::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 10px; }
-    ::-webkit-scrollbar-thumb {
-      background: linear-gradient(180deg, #f09433 0%, #dc2743 100%);
-      border-radius: 10px;
-    }
-
     @media (max-width: 480px) {
       .container { padding: 30px 20px; }
       h1 { font-size: 24px; }
@@ -207,7 +201,7 @@
 
       <div class="form-group">
         <label for="phone">เบอร์โทรศัพท์ติดต่อ <span>*</span></label>
-        <input type="tel" id="phone" name="phone" required pattern="[0-9]{10}" maxlength="10" placeholder="0812345678">
+        <input type="tel" id="phone" name="phone" required pattern="[0-9]{10}" maxlength="10" inputmode="numeric" placeholder="0812345678">
       </div>
 
       <button type="submit" id="submitBtn">บันทึกการจอง</button>
@@ -224,8 +218,12 @@
   </div>
 
   <script>
+    // URL ของ Apps Script Web App (ลงท้ายด้วย /exec)
+    var API_URL = 'https://script.google.com/macros/s/AKfycbxEmyHIRUrPXBMOsvwNXWzyvqlmhii00i5UtDXVRNy_KgmytqPAzzl8pDHDuNZofQYk/exec';
+
     var MSG_SELECT_DATE = '<option value="">-- กรุณาเลือกวันที่ก่อน --</option>';
     var messageTimer = null;
+    var mealRequestId = 0;
 
     function getToday() {
       var d = new Date();
@@ -234,11 +232,22 @@
         String(d.getDate()).padStart(2, '0');
     }
 
-    // ตั้งวันที่ขั้นต่ำเป็นวันนี้
-    window.onload = function() {
-      document.getElementById('date').setAttribute('min', getToday());
-    };
+    // เรียก API พร้อม timeout 30 วินาที
+    function callApi(url, options) {
+      var controller = new AbortController();
+      var timer = setTimeout(function () { controller.abort(); }, 30000);
+      options = options || {};
+      options.signal = controller.signal;
+      return fetch(url, options)
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .finally(function () { clearTimeout(timer); });
+    }
 
+    // ตั้งวันที่ขั้นต่ำเป็นวันนี้
+    document.getElementById('date').setAttribute('min', getToday());
     document.getElementById('date').addEventListener('change', updateAvailableMeals);
     document.getElementById('bookingForm').addEventListener('submit', handleSubmit);
 
@@ -246,36 +255,48 @@
     function updateAvailableMeals() {
       var date = document.getElementById('date').value;
       var mealSelect = document.getElementById('meal');
+      var requestId = ++mealRequestId; // กันผลลัพธ์เก่าทับของใหม่เมื่อเปลี่ยนวันที่เร็วๆ
+
+      if (!date) {
+        mealSelect.innerHTML = MSG_SELECT_DATE;
+        mealSelect.disabled = true;
+        return;
+      }
 
       mealSelect.innerHTML = '<option value="">-- กำลังโหลด... --</option>';
       mealSelect.disabled = true;
 
-      if (!date) {
-        mealSelect.innerHTML = MSG_SELECT_DATE;
-        return;
-      }
+      callApi(API_URL + '?action=meals&date=' + encodeURIComponent(date))
+        .then(function (result) {
+          if (requestId !== mealRequestId) return;
 
-      google.script.run
-        .withSuccessHandler(function(meals) {
-          if (!meals || meals.length === 0) {
+          if (!result.success) {
+            mealSelect.innerHTML = MSG_SELECT_DATE;
+            showMessage(result.message || 'โหลดมื้ออาหารที่ว่างไม่สำเร็จ', 'error');
+            return;
+          }
+
+          var meals = result.meals || [];
+          if (meals.length === 0) {
             mealSelect.innerHTML = '<option value="">-- วันนี้ไม่มีมื้อที่ว่าง --</option>';
             return;
           }
+
           mealSelect.innerHTML = '<option value="">-- เลือกมื้ออาหาร --</option>';
-          for (var i = 0; i < meals.length; i++) {
+          meals.forEach(function (m) {
             var option = document.createElement('option');
-            option.value = meals[i].value;
-            option.textContent = meals[i].label;
+            option.value = m.value;
+            option.textContent = m.label;
             mealSelect.appendChild(option);
-          }
+          });
           mealSelect.disabled = false;
         })
-        .withFailureHandler(function(error) {
+        .catch(function (error) {
+          if (requestId !== mealRequestId) return;
           mealSelect.innerHTML = MSG_SELECT_DATE;
-          showMessage('เกิดข้อผิดพลาดในการโหลดมื้ออาหารที่ว่าง', 'error');
+          showMessage('เกิดข้อผิดพลาดในการโหลดมื้ออาหารที่ว่าง กรุณาเลือกวันที่ใหม่อีกครั้ง', 'error');
           console.error(error);
-        })
-        .getAvailableMeals(date);
+        });
     }
 
     // จัดการการ submit form
@@ -297,46 +318,32 @@
       loading.style.display = 'block';
       hideMessage();
 
-      function done() {
-        submitBtn.disabled = false;
-        loading.style.display = 'none';
-      }
-
-      // ตรวจสอบการจองซ้ำก่อนบันทึก
-      google.script.run
-        .withSuccessHandler(function(isDuplicate) {
-          if (isDuplicate) {
-            showMessage('มื้ออาหารนี้ถูกจองแล้ว กรุณาเลือกมื้อหรือวันอื่น', 'error');
+      // ใช้ text/plain เพื่อไม่ให้เบราว์เซอร์ส่ง preflight (Apps Script ไม่รองรับ OPTIONS)
+      callApi(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(formData)
+      })
+        .then(function (result) {
+          if (result.success) {
+            showMessage(result.message, 'success');
+            document.getElementById('bookingForm').reset();
+            document.getElementById('meal').innerHTML = MSG_SELECT_DATE;
+            document.getElementById('meal').disabled = true;
+            document.getElementById('date').setAttribute('min', getToday());
+          } else {
+            showMessage(result.message, 'error');
             updateAvailableMeals();
-            done();
-            return;
           }
-
-          google.script.run
-            .withSuccessHandler(function(result) {
-              if (result.success) {
-                showMessage(result.message, 'success');
-                document.getElementById('bookingForm').reset();
-                document.getElementById('meal').innerHTML = MSG_SELECT_DATE;
-                document.getElementById('meal').disabled = true;
-                document.getElementById('date').setAttribute('min', getToday());
-              } else {
-                showMessage(result.message, 'error');
-                updateAvailableMeals();
-              }
-              done();
-            })
-            .withFailureHandler(function(error) {
-              showMessage('เกิดข้อผิดพลาด: ' + error.toString(), 'error');
-              done();
-            })
-            .saveReservation(formData);
         })
-        .withFailureHandler(function(error) {
-          showMessage('เกิดข้อผิดพลาดในการตรวจสอบ: ' + error.toString(), 'error');
-          done();
+        .catch(function (error) {
+          showMessage('เกิดข้อผิดพลาดในการบันทึก กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่ (ก่อนลองใหม่ ควรเช็กว่าการจองถูกบันทึกแล้วหรือยัง)', 'error');
+          console.error(error);
         })
-        .checkDuplicateBooking(formData.date, formData.meal);
+        .finally(function () {
+          submitBtn.disabled = false;
+          loading.style.display = 'none';
+        });
     }
 
     function showMessage(text, type) {
@@ -346,7 +353,7 @@
       messageDiv.style.display = 'block';
 
       clearTimeout(messageTimer);
-      messageTimer = setTimeout(hideMessage, type === 'success' ? 10000 : 5000);
+      messageTimer = setTimeout(hideMessage, type === 'success' ? 10000 : 6000);
     }
 
     function hideMessage() {
